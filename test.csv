@@ -1,0 +1,4 @@
+name,age,zipcode,email,phone,credit_card,isbn,ip_address
+John Doe,30,12345,john.doe@example.com,(555) 123-4567,4111111111111111,978-3-16-148410-0,192.168.1.1
+Jane Smith,25,67890,jane.smith@example.com,(555) 987-6543,5555555555554444,1-4567-89012-3,10.0.0.1
+Bob Johnson,40,90210,bob.johnson@example.com,(555) 555-5555,378282246310005,978-1-234-56789-0,172.16.0.1
