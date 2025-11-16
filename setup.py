@@ -18,6 +18,7 @@ bins = (
     'csvstat',
     'in2csv',
     'sql2csv',
+    'csvql',
 )
 
 setup(
@@ -76,6 +77,8 @@ setup(
         'openpyxl',
         'sqlalchemy',
         'xlrd',
+        'ipaddress',
+        'isbnlib',
         # “selectable” entry points were introduced in Python 3.10.
         # https://docs.python.org/3/library/importlib.metadata.html
         'importlib_metadata; python_version < "3.10"',

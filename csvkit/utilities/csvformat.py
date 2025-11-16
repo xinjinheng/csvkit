@@ -3,8 +3,10 @@ import itertools
 import sys
 
 import agate
+import pandas as pd
 
 from csvkit.cli import QUOTING_CHOICES, CSVKitUtility, make_default_headers
+from csvkit.extensions.type_inference import TypeInferrer, FormatOptimizer
 
 
 class CSVFormat(CSVKitUtility):
@@ -42,6 +44,16 @@ class CSVFormat(CSVKitUtility):
         self.argparser.add_argument(
             '-M', '--out-lineterminator', dest='out_lineterminator',
             help='Character used to terminate lines in the output file.')
+        # Smart type inference and formatting options
+        self.argparser.add_argument(
+            '--smart', dest='smart_format', action='store_true',
+            help='Enable smart type inference and automatic formatting optimization.')
+        self.argparser.add_argument(
+            '--custom-types', dest='custom_types_file',
+            help='Path to a JSON file containing custom type definitions.')
+        self.argparser.add_argument(
+            '--confidence-threshold', dest='confidence_threshold', type=float, default=0.5,
+            help='Minimum confidence threshold for type inference (default: 0.5).')
 
     def _extract_csv_writer_kwargs(self):
         kwargs = {}
@@ -72,33 +84,79 @@ class CSVFormat(CSVKitUtility):
         if self.additional_input_expected():
             sys.stderr.write('No input file or piped data provided. Waiting for standard input:\n')
 
-        writer = agate.csv.writer(self.output_file, **self.writer_kwargs)
-
-        if self.args.out_quoting == 2:
-            table = agate.Table.from_csv(
+        # Smart formatting logic
+        if self.args.smart_format:
+            # Use pandas to read CSV for better type handling
+            df = pd.read_csv(
                 self.input_file,
-                skip_lines=self.args.skip_lines,
-                column_types=self.get_column_types(),
-                **self.reader_kwargs,
+                skiprows=self.args.skip_lines,
+                header=None if self.args.no_header_row else 'infer',
+                **self.reader_kwargs
             )
-
-            # table.to_csv() has no option to omit the column names.
-            if not self.args.skip_header:
-                writer.writerow(table.column_names)
-
-            writer.writerows(table.rows)
-        else:
-            reader = agate.csv.reader(self.skip_lines(), **self.reader_kwargs)
+            
+            # Add default headers if no header row
             if self.args.no_header_row:
-                # Peek at a row to get the number of columns.
-                _row = next(reader)
-                headers = make_default_headers(len(_row))
-                reader = itertools.chain([headers, _row], reader)
+                df.columns = make_default_headers(len(df.columns))
+            
+            # Initialize type inferrer
+            inferrer = TypeInferrer(self.args.custom_types_file)
+            
+            # Infer column types
+            column_types = inferrer.infer_types(df)
+            
+            # Filter types by confidence threshold
+            filtered_types = {}
+            for col_name, (type_name, confidence) in column_types.items():
+                if confidence >= self.args.confidence_threshold:
+                    filtered_types[col_name] = type_name
+                else:
+                    filtered_types[col_name] = 'text'
+            
+            # Initialize format optimizer and apply formatting
+            optimizer = FormatOptimizer()
+            formatted_df = optimizer.optimize_dataframe(df, filtered_types)
+            
+            # Write the formatted result
+            formatted_df.to_csv(
+                self.output_file,
+                sep=self.writer_kwargs.get('delimiter', ','),
+                quotechar=self.writer_kwargs.get('quotechar', '"'),
+                quoting=self.writer_kwargs.get('quoting', 0),
+                doublequote=self.writer_kwargs.get('doublequote', True),
+                escapechar=self.writer_kwargs.get('escapechar', None),
+                lineterminator=self.writer_kwargs.get('lineterminator', '\n'),
+                header=not self.args.skip_header,
+                index=False
+            )
+        # Original formatting logic
+        else:
+            writer = agate.csv.writer(self.output_file, **self.writer_kwargs)
 
-            if self.args.skip_header:
-                next(reader)
+            if self.args.out_quoting == 2:
+                table = agate.Table.from_csv(
+                    self.input_file,
+                    skip_lines=self.args.skip_lines,
+                    column_types=self.get_column_types(),
+                    **self.reader_kwargs,
+                )
 
-            writer.writerows(reader)
+                # table.to_csv() has no option to omit the column names.
+                if not self.args.skip_header:
+                    writer.writerow(table.column_names)
+
+                writer.writerows(table.rows)
+            else:
+                reader = agate.csv.reader(self.skip_lines(), **self.reader_kwargs)
+                if self.args.no_header_row:
+                    # Peek at a row to get the number of columns.
+                    _row = next(reader)
+                    headers = make_default_headers(len(_row))
+                    reader = itertools.chain([headers, _row], reader)
+
+                if self.args.skip_header:
+                    next(reader)
+
+                writer.writerows(reader)
 
 
 def launch_new_instance():
