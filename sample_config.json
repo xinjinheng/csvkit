@@ -1,0 +1,38 @@
+{
+  "columns": {
+    "name": {
+      "required": true,
+      "required_message": "Name cannot be empty",
+      "min_length": 2,
+      "max_length": 100,
+      "pattern": "^[A-Za-z\s]+$",
+      "pattern_message": "Name can only contain letters and spaces"
+    },
+    "age": {
+      "required": true,
+      "data_type": "number",
+      "min_value": 0,
+      "max_value": 120,
+      "data_type_message": "Age must be a number between 0 and 120"
+    },
+    "email": {
+      "required": true,
+      "pattern": "^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$",
+      "pattern_message": "Invalid email format"
+    },
+    "status": {
+      "required": true,
+      "allowed_values": ["active", "inactive", "pending"],
+      "allowed_values_message": "Status must be active, inactive, or pending"
+    },
+    "join_date": {
+      "required": true,
+      "data_type": "date",
+      "data_type_message": "Invalid date format. Expected YYYY-MM-DD"
+    },
+    "phone": {
+      "pattern": "^\+?[0-9\s-]{10,15}$",
+      "pattern_message": "Phone number must be 10-15 digits, may include +, spaces, or hyphens"
+    }
+  }
+}

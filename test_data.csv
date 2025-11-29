@@ -1,0 +1,10 @@
+name,age,email,status,join_date,phone
+John Doe,30,john@example.com,active,2020-01-15,+15551234567
+Jane Smith,25,jane@example.com,inactive,2021-03-22,5559876543
+Bob Brown,40,bob@example.com,pending,2022-05-30,+15551112222
+Alice Johnson,35,alice@example.com,active,2023-07-10,5554445555
+,30,empty@example.com,active,2024-01-01,555
+Invalid Name,25,invalid-email,active,2024-01-01,5551234
+Valid User,130,user@example.com,active,2024-01-01,55512345678
+Another User,25,another@example.com,deleted,2024-01-01,5551234567
+Final User,25,final@example.com,active,2024/01/01,5551234567
