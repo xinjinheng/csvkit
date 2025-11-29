@@ -18,6 +18,7 @@ bins = (
     'csvstat',
     'in2csv',
     'sql2csv',
+    'csvvalidate',
 )
 
 setup(
