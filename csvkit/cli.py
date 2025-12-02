@@ -268,28 +268,45 @@ class CSVKitUtility:
 
     def _open_input_file(self, path, opened=False):
         """
-        Open the input file specified on the command line.
+        Open the input file specified on the command line with enhanced error handling.
         """
         if not path or path == '-':
             # "UnsupportedOperation: It is not possible to set the encoding or newline of stream after the first read"
             if not opened:
-                sys.stdin.reconfigure(encoding=self.args.encoding)
+                try:
+                    sys.stdin.reconfigure(encoding=self.args.encoding)
+                except Exception as e:
+                    from csvkit.exceptions import DataFormatError
+                    raise DataFormatError(f'Failed to configure stdin encoding: {str(e)}')
             f = sys.stdin
         else:
             extension = splitext(path)[1]
 
-            if extension == '.gz':
-                func = gzip.open
-            elif extension == '.bz2':
-                func = bz2.open
-            elif extension == '.xz':
-                func = lzma.open
-            elif extension == '.zst' and zstandard:
-                func = zstandard.open
-            else:
-                func = open
+            try:
+                if extension == '.gz':
+                    func = gzip.open
+                elif extension == '.bz2':
+                    func = bz2.open
+                elif extension == '.xz':
+                    func = lzma.open
+                elif extension == '.zst' and zstandard:
+                    func = zstandard.open
+                else:
+                    func = open
 
-            f = LazyFile(func, path, mode='rt', encoding=self.args.encoding)
+                f = LazyFile(func, path, mode='rt', encoding=self.args.encoding)
+            except FileNotFoundError:
+                from csvkit.exceptions import FileNotFoundError as CSVFileNotFoundError
+                raise CSVFileNotFoundError(path)
+            except PermissionError:
+                from csvkit.exceptions import FilePermissionError
+                raise FilePermissionError(path)
+            except (gzip.BadGzipFile, bz2.BZ2FileError, lzma.LZMAError) as e:
+                from csvkit.exceptions import CompressionError
+                raise CompressionError(path, str(e))
+            except Exception as e:
+                from csvkit.exceptions import FileCorruptionError
+                raise FileCorruptionError(path, str(e))
 
         return f
 
@@ -341,11 +358,16 @@ class CSVKitUtility:
                 # when cast with unicode()
                 if t == UnicodeDecodeError:
                     sys.stderr.write(
-                        'Your file is not "%s" encoded. Please specify the correct encoding with the --encoding flag.'
-                        ' Use the -v flag to see the complete error.\n' % self.args.encoding
+                        f'Your file is not "{self.args.encoding}" encoded. Please specify the correct encoding with the --encoding flag.\n'
+                        'Use the -v flag to see the complete error.\n'
                     )
-                else:
+                elif hasattr(value, 'msg') and hasattr(value, 'suggestion'):
+                    # Handle our custom exceptions
                     sys.stderr.write(f'{t.__name__}: {str(value)}\n')
+                else:
+                    # Generic handler for other exceptions
+                    sys.stderr.write(f'{t.__name__}: {str(value)}\n')
+                    sys.stderr.write('Use the -v flag to see the complete error and stack trace.\n')
 
         sys.excepthook = handler
 

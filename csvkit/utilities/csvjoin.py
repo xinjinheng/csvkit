@@ -84,8 +84,14 @@ class CSVJoin(CSVKitUtility):
         join_column_ids = []
 
         if self.args.columns:
+            from csvkit.exceptions import JoinKeyError, ColumnIdentifierError
+            
             for i, table in enumerate(tables):
-                join_column_ids.append(match_column_identifier(table.column_names, join_column_names[i]))
+                try:
+                    join_column_ids.append(match_column_identifier(table.column_names, join_column_names[i]))
+                except ColumnIdentifierError:
+                    file_path = self.args.input_paths[i]
+                    raise JoinKeyError(join_column_names[i], file_path)
 
         jointab = tables[0]
 

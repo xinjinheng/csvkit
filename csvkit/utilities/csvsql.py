@@ -7,6 +7,7 @@ import agatesql  # noqa: F401
 from sqlalchemy import create_engine, dialects
 
 from csvkit.cli import CSVKitUtility, isatty, parse_list
+from csvkit.exceptions import DatabaseError, SQLParseError, DataFormatError
 
 try:
     import importlib_metadata
@@ -146,17 +147,20 @@ class CSVSQL(CSVKitUtility):
         # Establish database validity before reading CSV files
         if self.args.connection_string:
             try:
+                from csvkit.exceptions import DatabaseError
+                
                 engine = create_engine(self.args.connection_string, **parse_list(self.args.engine_option))
+                self.connection = engine.connect()
             except ImportError as e:
-                raise ImportError(
-                    "You don't appear to have the necessary database backend installed for connection string you're "
-                    "trying to use. Available backends include:\n\nPostgreSQL:\tpip install psycopg2\nMySQL:\t\tpip "
-                    "install mysql-connector-python OR pip install mysqlclient\n\nFor details on connection strings "
-                    "and other backends, please see the SQLAlchemy documentation on dialects at:\n\n"
-                    "https://www.sqlalchemy.org/docs/dialects/"
+                raise DatabaseError(
+                    "backend installation",
+                    "You don't appear to have the necessary database backend installed for connection string you're trying to use."
                 ) from e
-
-            self.connection = engine.connect()
+            except Exception as e:
+                raise DatabaseError(
+                    "connection",
+                    str(e)
+                ) from e
 
         try:
             self._failsafe_main()
@@ -209,45 +213,60 @@ class CSVSQL(CSVKitUtility):
                         for query in self.args.before_insert.split(self.args.sql_delimiter):
                             self.connection.exec_driver_sql(query)
 
-                    table.to_sql(
-                        self.connection,
-                        table_name,
-                        overwrite=self.args.overwrite,
-                        create=not self.args.no_create,
-                        create_if_not_exists=self.args.create_if_not_exists,
-                        insert=self.args.insert and len(table.rows) > 0,
-                        prefixes=self.args.prefix,
-                        db_schema=self.args.db_schema,
-                        constraints=not self.args.no_constraints,
-                        unique_constraint=self.unique_constraint,
-                        chunk_size=self.args.chunk_size,
-                        min_col_len=self.args.min_col_len,
-                        col_len_multiplier=self.args.col_len_multiplier,
-                    )
+                    try:
+                        table.to_sql(
+                            self.connection,
+                            table_name,
+                            overwrite=self.args.overwrite,
+                            create=not self.args.no_create,
+                            create_if_not_exists=self.args.create_if_not_exists,
+                            insert=self.args.insert and len(table.rows) > 0,
+                            prefixes=self.args.prefix,
+                            db_schema=self.args.db_schema,
+                            constraints=not self.args.no_constraints,
+                            unique_constraint=self.unique_constraint,
+                            chunk_size=self.args.chunk_size,
+                            min_col_len=self.args.min_col_len,
+                            col_len_multiplier=self.args.col_len_multiplier,
+                        )
+                    except Exception as e:
+                        transaction.rollback()
+                        raise DatabaseError(f'Failed to insert data into table {table_name}', str(e)) from e
 
                     if self.args.after_insert:
                         for query in self.args.after_insert.split(self.args.sql_delimiter):
-                            self.connection.exec_driver_sql(query)
+                            if query.strip():
+                                try:
+                                    self.connection.exec_driver_sql(query)
+                                except Exception as e:
+                                    transaction.rollback()
+                                    raise SQLParseError(query, str(e)) from e
 
                 # Output SQL statements
                 else:
-                    statement = table.to_sql_create_statement(
-                        table_name,
-                        dialect=self.args.dialect,
-                        db_schema=self.args.db_schema,
-                        constraints=not self.args.no_constraints,
-                        unique_constraint=self.unique_constraint,
-                    )
+                    try:
+                        statement = table.to_sql_create_statement(
+                            table_name,
+                            dialect=self.args.dialect,
+                            db_schema=self.args.db_schema,
+                            constraints=not self.args.no_constraints,
+                            unique_constraint=self.unique_constraint,
+                        )
 
-                    self.output_file.write(f'{statement}\n')
+                        self.output_file.write(f'{statement}\n')
+                    except Exception as e:
+                        raise SQLParseError(f'Failed to generate SQL for table {table_name}', str(e)) from e
 
         if self.connection:
             if self.args.queries:
                 queries = []
                 for query in self.args.queries:
                     if os.path.exists(query):
-                        with open(query) as f:
-                            query = f.read()
+                        try:
+                            with open(query, 'r', encoding=self.args.encoding) as f:
+                                query = f.read()
+                        except Exception as e:
+                            raise DataFormatError(f'Failed to read query file {query}: {str(e)}') from e
                     queries += query.split(self.args.sql_delimiter)
 
                 # Execute the specified SQL queries.
@@ -255,7 +274,11 @@ class CSVSQL(CSVKitUtility):
 
                 for query in queries:
                     if query.strip():
-                        rows = self.connection.exec_driver_sql(query)
+                        try:
+                            rows = self.connection.exec_driver_sql(query)
+                        except Exception as e:
+                            transaction.rollback()
+                            raise SQLParseError(query, str(e)) from e
 
                 # Output the result of the last query as CSV
                 if rows.returns_rows:
