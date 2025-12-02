@@ -96,9 +96,19 @@ class CSVJSON(CSVKitUtility):
                 self.output_json()
 
     def dump_json(self, data, newline=False):
-        json.dump(data, self.output_file, default=default_str_decimal, ensure_ascii=False, **self.json_kwargs)
-        if newline:
-            self.output_file.write("\n")
+        from csvkit.exceptions import JSONSerializationError
+        import json
+        
+        try:
+            json.dump(data, self.output_file, default=default_str_decimal, ensure_ascii=False, **self.json_kwargs)
+            if newline:
+                self.output_file.write("\n")
+        except TypeError as e:
+            if "Circular reference detected" in str(e):
+                raise JSONSerializationError("circular_reference", "Circular reference detected in data") from e
+            raise JSONSerializationError("serialization", str(e)) from e
+        except OverflowError as e:
+            raise JSONSerializationError("overflow", "Numeric value too large to serialize as JSON") from e
 
     def can_stream(self):
         return (
@@ -165,24 +175,41 @@ class CSVJSON(CSVKitUtility):
             self.args = args
             self.column_names = column_names
 
-            self.lat_column = match_column_identifier(column_names, self.args.lat, self.args.zero_based)
+            from csvkit.exceptions import JSONFormatError, ColumnIdentifierError
+                
+                try:
+                    self.lat_column = match_column_identifier(column_names, self.args.lat, self.args.zero_based)
+                except ColumnIdentifierError as e:
+                    raise JSONFormatError(f"Latitude column '{self.args.lat}' not found in CSV headers") from e
 
-            self.lon_column = match_column_identifier(column_names, self.args.lon, self.args.zero_based)
+                try:
+                    self.lon_column = match_column_identifier(column_names, self.args.lon, self.args.zero_based)
+                except ColumnIdentifierError as e:
+                    raise JSONFormatError(f"Longitude column '{self.args.lon}' not found in CSV headers") from e
 
-            if self.args.type:
-                self.type_column = match_column_identifier(column_names, self.args.type, self.args.zero_based)
-            else:
-                self.type_column = None
+                if self.args.type:
+                    try:
+                        self.type_column = match_column_identifier(column_names, self.args.type, self.args.zero_based)
+                    except ColumnIdentifierError as e:
+                        raise JSONFormatError(f"Type column '{self.args.type}' not found in CSV headers") from e
+                else:
+                    self.type_column = None
 
-            if self.args.geometry:
-                self.geometry_column = match_column_identifier(column_names, self.args.geometry, self.args.zero_based)
-            else:
-                self.geometry_column = None
+                if self.args.geometry:
+                    try:
+                        self.geometry_column = match_column_identifier(column_names, self.args.geometry, self.args.zero_based)
+                    except ColumnIdentifierError as e:
+                        raise JSONFormatError(f"Geometry column '{self.args.geometry}' not found in CSV headers") from e
+                else:
+                    self.geometry_column = None
 
-            if self.args.key:
-                self.id_column = match_column_identifier(column_names, self.args.key, self.args.zero_based)
-            else:
-                self.id_column = None
+                if self.args.key:
+                    try:
+                        self.id_column = match_column_identifier(column_names, self.args.key, self.args.zero_based)
+                    except ColumnIdentifierError as e:
+                        raise JSONFormatError(f"Key column '{self.args.key}' not found in CSV headers") from e
+                else:
+                    self.id_column = None
 
         def generate_feature_collection(self, table):
             features = []

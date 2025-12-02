@@ -85,37 +85,50 @@ class In2CSV(CSVKitUtility):
         return sheet_names
 
     def main(self):
+        from csvkit.exceptions import FileCorruptionError, DataFormatError, SchemaError
+        import json
         path = self.args.input_path
 
-        # Determine the file type.
-        if self.args.filetype:
-            filetype = self.args.filetype
-        elif self.args.schema:
-            filetype = 'fixed'
-        elif self.args.key:
-            filetype = 'json'
-        else:
-            if not path or path == '-':
-                self.argparser.error('You must specify a format when providing input as piped data via STDIN.')
-            filetype = convert.guess_format(path)
-            if not filetype:
-                self.argparser.error('Unable to automatically determine the format of the input file. Try specifying '
-                                     'a format with --format.')
-
-        if self.args.names_only:
-            if filetype in ('xls', 'xlsx'):
-                sheets = self.sheet_names(path, filetype)
-                for sheet in sheets:
-                    self.output_file.write(f'{sheet}\n')
+        try:
+            # Determine the file type.
+            if self.args.filetype:
+                filetype = self.args.filetype
+            elif self.args.schema:
+                filetype = 'fixed'
+            elif self.args.key:
+                filetype = 'json'
             else:
-                self.argparser.error('You cannot use the -n or --names options with non-Excel files.')
-            return
+                if not path or path == '-':
+                    self.argparser.error('You must specify a format when providing input as piped data via STDIN.')
+                filetype = convert.guess_format(path)
+                if not filetype:
+                    self.argparser.error('Unable to automatically determine the format of the input file. Try specifying '
+                                        'a format with --format.')
+
+            if self.args.names_only:
+                if filetype in ('xls', 'xlsx'):
+                    try:
+                        sheets = self.sheet_names(path, filetype)
+                        for sheet in sheets:
+                            self.output_file.write(f'{sheet}\n')
+                    except Exception as e:
+                        if 'File is not a valid Excel file' in str(e) or 'File is corrupted' in str(e):
+                            raise FileCorruptionError(path, 'Excel file is corrupted or not valid') from e
+                        raise
+                else:
+                    self.argparser.error('You cannot use the -n or --names options with non-Excel files.')
+                return
 
         # Set the input file.
         if filetype in ('xls', 'xlsx'):
             self.input_file = self.open_excel_input_file(path)
         else:
             self.input_file = self._open_input_file(path)
+        
+        # Check for empty input file
+        if self.input_file.seek(0, 2) == 0:
+            raise DataFormatError('Input file is empty')
+        self.input_file.seek(0)
 
         # Set the reader's arguments.
         kwargs = {}
@@ -124,7 +137,7 @@ class In2CSV(CSVKitUtility):
         if self.args.schema:
             schema = self._open_input_file(self.args.schema)
         elif filetype == 'fixed':
-            raise ValueError('schema must not be null when format is "fixed"')
+            raise SchemaError('schema must not be null when format is "fixed"')
 
         if filetype == 'csv':
             kwargs.update(self.reader_kwargs)
@@ -151,15 +164,25 @@ class In2CSV(CSVKitUtility):
             writer = agate.csv.writer(self.output_file, **self.writer_kwargs)
             writer.writerows(reader)
         elif filetype == 'fixed':
-            self.output_file.write(fixed2csv(self.input_file, schema, output=self.output_file, **kwargs))
+            try:
+                self.output_file.write(fixed2csv(self.input_file, schema, output=self.output_file, **kwargs))
+            except Exception as e:
+                raise SchemaError(f'Invalid fixed width schema: {str(e)}') from e
         elif filetype == 'geojson':
-            self.output_file.write(geojson2csv(self.input_file, **kwargs))
+            try:
+                self.output_file.write(geojson2csv(self.input_file, **kwargs))
+            except Exception as e:
+                raise DataFormatError(f'Invalid GeoJSON data: {str(e)}') from e
         elif filetype in ('csv', 'dbf', 'json', 'ndjson', 'xls', 'xlsx'):
             if filetype == 'csv':
                 table = agate.Table.from_csv(self.input_file, **kwargs)
             elif filetype == 'json':
+                if self.args.key and not isinstance(self.args.key, str):
+                    raise DataFormatError('JSON key parameter must be a string')
                 table = agate.Table.from_json(self.input_file, key=self.args.key, **kwargs)
             elif filetype == 'ndjson':
+                if self.args.key and not isinstance(self.args.key, str):
+                    raise DataFormatError('JSON key parameter must be a string')
                 table = agate.Table.from_json(self.input_file, key=self.args.key, newline=True, **kwargs)
             elif filetype == 'xls':
                 table = agate.Table.from_xls(self.input_file, sheet=self.args.sheet,
@@ -169,10 +192,25 @@ class In2CSV(CSVKitUtility):
                     self.input_file, sheet=self.args.sheet, reset_dimensions=self.args.reset_dimensions, **kwargs
                 )
             elif filetype == 'dbf':
-                if not hasattr(self.input_file, 'name'):
-                    raise ValueError('DBF files can not be converted from stdin. You must pass a filename.')
-                table = agate.Table.from_dbf(self.input_file.name, **kwargs)
-            table.to_csv(self.output_file, **self.writer_kwargs)
+                try:
+                    if not hasattr(self.input_file, 'name'):
+                        raise DataFormatError('DBF files can not be converted from stdin. You must pass a filename.')
+                    table = agate.Table.from_dbf(self.input_file.name, **kwargs)
+                    table.to_csv(self.output_file, **self.writer_kwargs)
+                except Exception as e:
+                    raise FileCorruptionError(self.input_file.name, 'DBF file is corrupted or not valid') from e
+        except json.JSONDecodeError as e:
+            raise DataFormatError(f'Invalid JSON at line {e.lineno}, column {e.colno}: {e.msg}') from e
+        except xlrd.biffh.XLRDError as e:
+            if 'File is not a valid Excel file' in str(e):
+                raise FileCorruptionError(path, 'XLS file is corrupted or not valid') from e
+            raise DataFormatError(f'Excel file error: {str(e)}') from e
+        except openpyxl.utils.exceptions.InvalidFileException as e:
+            raise FileCorruptionError(path, 'XLSX file is corrupted or not valid') from e
+        except Exception as e:
+            if hasattr(e, 'message'):
+                raise DataFormatError(str(e.message)) from e
+            raise DataFormatError(str(e)) from e
 
         if self.args.write_sheets:
             # Close and re-open the file, as the file object has been mutated or closed.

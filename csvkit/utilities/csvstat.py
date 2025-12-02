@@ -225,6 +225,7 @@ class CSVStat(CSVKitUtility):
         return isinstance(value, Decimal) and value.is_finite()
 
     def _calculate_stat(self, table, column_id, op_name, op_data, **kwargs):
+        from csvkit.exceptions import StatisticalCalculationError
         getter = globals().get(f'get_{op_name}')
 
         with warnings.catch_warnings():
@@ -235,14 +236,26 @@ class CSVStat(CSVKitUtility):
                     return getter(table, column_id, **kwargs)
 
                 op = op_data['aggregation']
+                
+                # Check if column is empty
+                column = table.columns[column_id]
+                if column.has_data() is False:
+                    return "No data"
+                    
                 v = table.aggregate(op(column_id))
 
                 if self.is_finite_decimal(v) and not self.args.json_output:
                     return format_decimal(v, self.args.decimal_format, self.args.no_grouping_separator)
 
                 return v
-            except Exception:
-                pass
+            except ZeroDivisionError:
+                return "Cannot calculate (division by zero)"
+            except ValueError as e:
+                if "could not convert string to float" in str(e) or "invalid literal for int()" in str(e):
+                    return "Cannot calculate (non-numeric data)"
+                return f"Error: {str(e)}"
+            except Exception as e:
+                raise StatisticalCalculationError(op_name, column_id, str(e)) from e
 
     def print_one(self, table, column_id, op_name, label=True, **kwargs):
         """

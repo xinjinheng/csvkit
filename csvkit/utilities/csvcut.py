@@ -37,6 +37,12 @@ class CSVCut(CSVKitUtility):
             help='After cutting, delete rows which are completely empty.')
 
     def main(self):
+        from csvkit.exceptions import ColumnIdentifierError, DataFormatError
+        
+        # Validate mutual exclusivity of columns and not-columns
+        if self.args.columns and self.args.not_columns:
+            self.argparser.error('Cannot specify both --columns and --not-columns at the same time.')
+        
         if self.args.names_only:
             self.print_column_names()
             return
@@ -44,7 +50,12 @@ class CSVCut(CSVKitUtility):
         if self.additional_input_expected():
             sys.stderr.write('No input file or piped data provided. Waiting for standard input:\n')
 
-        rows, column_names, column_ids = self.get_rows_and_column_names_and_column_ids(**self.reader_kwargs)
+        try:
+            rows, column_names, column_ids = self.get_rows_and_column_names_and_column_ids(**self.reader_kwargs)
+        except ColumnIdentifierError as e:
+            # Provide more helpful error message
+            available_columns = ', '.join([f'{i}: {name}' for i, name in enumerate(column_names)])
+            raise DataFormatError(f"Column not found: {str(e)}. Available columns are:\n{available_columns}") from e
 
         output = agate.csv.writer(self.output_file, **self.writer_kwargs)
         output.writerow([column_names[column_id] for column_id in column_ids])
