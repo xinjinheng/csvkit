@@ -7,6 +7,7 @@ from collections import OrderedDict
 import agate
 
 from csvkit.cli import CSVKitUtility, default_str_decimal, match_column_identifier
+from csvkit.exceptions import JSONFormatError
 
 
 class CSVJSON(CSVKitUtility):
@@ -238,7 +239,14 @@ class CSVJSON(CSVKitUtility):
             lon = None
 
             if self.geometry_column is not None:
-                return json.loads(row[self.geometry_column])
+                try:
+                    geometry_data = row[self.geometry_column]
+                    if geometry_data is None or geometry_data.strip() == '':
+                        return None
+                    return json.loads(geometry_data)
+                except json.JSONDecodeError as e:
+                    # 捕获JSON格式错误
+                    raise JSONFormatError(f'Invalid JSON format in geometry column: {row[self.geometry_column]}\nError: {str(e)}') from e
 
             if self.lat_column is not None and self.lon_column is not None:
                 try:

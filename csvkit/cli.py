@@ -19,7 +19,7 @@ from os.path import splitext
 import agate
 from agate.data_types.base import DEFAULT_NULL_VALUES
 
-from csvkit.exceptions import ColumnIdentifierError, RequiredHeaderError
+from csvkit.exceptions import (ColumnIdentifierError, RequiredHeaderError, FileError, FileNotFoundError, FilePermissionError, FileCorruptionError, CompressionError, DataError, DataFormatError, ColumnMismatchError, DataTypeConversionError, JoinKeyError, SQLSyntaxError, JSONFormatError, NetworkError, NetworkTimeoutError, NetworkConnectionError)
 
 try:
     import zstandard
@@ -273,23 +273,51 @@ class CSVKitUtility:
         if not path or path == '-':
             # "UnsupportedOperation: It is not possible to set the encoding or newline of stream after the first read"
             if not opened:
-                sys.stdin.reconfigure(encoding=self.args.encoding)
+                try:
+                    sys.stdin.reconfigure(encoding=self.args.encoding)
+                except Exception as e:
+                    raise FileCorruptionError('stdin', f'Failed to configure encoding: {str(e)}')
             f = sys.stdin
         else:
+            # Check if file exists
+            if not os.path.exists(path):
+                raise FileNotFoundError(path)
+            
+            # Check if path is a file
+            if not os.path.isfile(path):
+                raise FileError(f'Path is not a file: {path}')
+            
+            # Check if file is readable
+            if not os.access(path, os.R_OK):
+                raise FilePermissionError(path)
+            
             extension = splitext(path)[1]
 
-            if extension == '.gz':
-                func = gzip.open
-            elif extension == '.bz2':
-                func = bz2.open
-            elif extension == '.xz':
-                func = lzma.open
-            elif extension == '.zst' and zstandard:
-                func = zstandard.open
-            else:
-                func = open
+            try:
+                if extension == '.gz':
+                    func = gzip.open
+                elif extension == '.bz2':
+                    func = bz2.open
+                elif extension == '.xz':
+                    func = lzma.open
+                elif extension == '.zst' and zstandard:
+                    func = zstandard.open
+                else:
+                    func = open
 
-            f = LazyFile(func, path, mode='rt', encoding=self.args.encoding)
+                f = LazyFile(func, path, mode='rt', encoding=self.args.encoding)
+            except gzip.BadGzipFile:
+                raise CompressionError(path, 'Not a valid gzip file')
+            except bz2.BZ2Error:
+                raise CompressionError(path, 'Not a valid bz2 file')
+            except lzma.LZMAError:
+                raise CompressionError(path, 'Not a valid xz file')
+            except zstandard.ZstdError:
+                raise CompressionError(path, 'Not a valid zst file')
+            except UnicodeDecodeError as e:
+                raise FileCorruptionError(path, f'Failed to decode file: {str(e)}')
+            except Exception as e:
+                raise FileCorruptionError(path, f'Failed to open file: {str(e)}')
 
         return f
 
@@ -337,15 +365,56 @@ class CSVKitUtility:
             if self.args.verbose:
                 sys.__excepthook__(t, value, traceback)
             else:
-                # Special case handling for Unicode errors, which behave very strangely
-                # when cast with unicode()
-                if t == UnicodeDecodeError:
-                    sys.stderr.write(
-                        'Your file is not "%s" encoded. Please specify the correct encoding with the --encoding flag.'
-                        ' Use the -v flag to see the complete error.\n' % self.args.encoding
-                    )
+                # Handle specific exception types with more friendly messages
+                if issubclass(t, FileNotFoundError):
+                    sys.stderr.write(f'Error: {str(value)}\n')
+                    sys.stderr.write('Hint: Check if the file path is correct or if the file exists.\n')
+                elif issubclass(t, FilePermissionError):
+                    sys.stderr.write(f'Error: {str(value)}\n')
+                    sys.stderr.write('Hint: Check if you have read permission for the file.\n')
+                elif issubclass(t, CompressionError):
+                    sys.stderr.write(f'Error: {str(value)}\n')
+                    sys.stderr.write('Hint: Check if the compressed file is valid and not corrupted.\n')
+                elif issubclass(t, FileCorruptionError):
+                    sys.stderr.write(f'Error: {str(value)}\n')
+                    sys.stderr.write('Hint: Check if the file is valid CSV and not corrupted.\n')
+                elif issubclass(t, ColumnIdentifierError):
+                    sys.stderr.write(f'Error: {str(value)}\n')
+                    sys.stderr.write('Hint: Check if the column names or indices are correct.\n')
+                elif issubclass(t, RequiredHeaderError):
+                    sys.stderr.write(f'Error: {str(value)}\n')
+                    sys.stderr.write('Hint: Use the --no-header-row flag if your CSV file does not have a header row.\n')
+                elif issubclass(t, DataFormatError):
+                    sys.stderr.write(f'Error: {str(value)}\n')
+                    sys.stderr.write('Hint: Check if the input data is in the correct format.\n')
+                elif issubclass(t, ColumnMismatchError):
+                    sys.stderr.write(f'Error: {str(value)}\n')
+                    sys.stderr.write('Hint: Check if all rows in the CSV file have the same number of columns.\n')
+                elif issubclass(t, DataTypeConversionError):
+                    sys.stderr.write(f'Error: {str(value)}
+')
+                    sys.stderr.write('Hint: Check if the data types in the CSV file match the expected types.\n')
+                elif issubclass(t, JoinKeyError):
+                    sys.stderr.write(f'Error: {str(value)}
+')
+                    sys.stderr.write('Hint: Check if the join keys exist in all input files and are spelled correctly.\n')
+                elif issubclass(t, SQLSyntaxError):
+                    sys.stderr.write(f'Error: {str(value)}
+')
+                    sys.stderr.write('Hint: Check if the SQL syntax is correct and all table names and columns exist.\n')
+                elif issubclass(t, JSONFormatError):
+                    sys.stderr.write(f'Error: {str(value)}
+')
+                    sys.stderr.write('Hint: Check if the JSON data in the geometry column is valid.\n')
+                elif issubclass(t, UnicodeDecodeError):
+                    encoding = self.args.encoding or 'utf-8'
+                    sys.stderr.write(f'Error: Your file is not "{encoding}" encoded.\n')
+                    sys.stderr.write('Hint: Specify the correct encoding with the --encoding flag.\n')
+                    sys.stderr.write('Use the -v flag to see the complete error.\n')
                 else:
-                    sys.stderr.write(f'{t.__name__}: {str(value)}\n')
+                    # Default handling for other exceptions
+                    sys.stderr.write(f'Error: {t.__name__}: {str(value)}\n')
+                    sys.stderr.write('Use the -v flag to see the complete error traceback.\n')
 
         sys.excepthook = handler
 
@@ -418,6 +487,20 @@ class CSVKitUtility:
             column_names = make_default_headers(len(row))
         else:
             column_names = next_row
+
+        expected_columns = len(column_names)
+
+        # Wrap rows in an iterator that checks column count consistency
+        def check_column_consistency(): 
+            line_number = 2  # Start from line 2 since we already read line 1
+            for row in rows:
+                actual_columns = len(row)
+                if actual_columns != expected_columns:
+                    raise ColumnMismatchError(expected_columns, actual_columns, line_number)
+                yield row
+                line_number += 1
+
+        rows = check_column_consistency()
 
         column_offset = self.get_column_offset()
         if kwargs.get('line_numbers'):
