@@ -86,6 +86,7 @@ class CSVKitUtility:
         self._init_common_parser()
         self.add_arguments()
         self.args = self.argparser.parse_args(args)
+        self._validate_arguments()
 
         # Output file is only set during testing.
         if output_file is None:
@@ -266,30 +267,151 @@ class CSVKitUtility:
             '-V', '--version', action='version', version='%(prog)s 2.1.0',
             help='Display version information and exit.')
 
-    def _open_input_file(self, path, opened=False):
+    def _validate_arguments(self):
         """
+        Validate all command-line arguments to ensure they are valid and consistent.
+        """
+        from csvkit.exceptions import InvalidArgumentError, ConfigurationError
+
+        # Validate delimiter
+        if hasattr(self.args, 'delimiter') and self.args.delimiter:
+            if len(self.args.delimiter) != 1:
+                raise InvalidArgumentError("Delimiter must be a single character.")
+            if self.args.delimiter == '\t':
+                raise InvalidArgumentError("Use --tabs instead of specifying a tab character as delimiter.")
+
+        # Validate quotechar
+        if hasattr(self.args, 'quotechar') and self.args.quotechar:
+            if len(self.args.quotechar) != 1:
+                raise InvalidArgumentError("Quote character must be a single character.")
+
+        # Validate escapechar
+        if hasattr(self.args, 'escapechar') and self.args.escapechar:
+            if len(self.args.escapechar) != 1:
+                raise InvalidArgumentError("Escape character must be a single character.")
+
+        # Validate field_size_limit
+        if hasattr(self.args, 'field_size_limit') and self.args.field_size_limit:
+            if self.args.field_size_limit <= 0:
+                raise InvalidArgumentError("Maximum field size must be a positive integer.")
+
+        # Validate encoding
+        if hasattr(self.args, 'encoding') and self.args.encoding:
+            try:
+                ''.encode(self.args.encoding)
+            except LookupError:
+                raise InvalidArgumentError(f"Unknown encoding: {self.args.encoding}")
+
+        # Validate locale
+        if hasattr(self.args, 'locale') and self.args.locale:
+            try:
+                import locale
+                locale.setlocale(locale.LC_ALL, self.args.locale)
+            except locale.Error:
+                raise InvalidArgumentError(f"Unknown locale: {self.args.locale}")
+
+        # Validate skip_lines
+        if hasattr(self.args, 'skip_lines') and self.args.skip_lines:
+            if self.args.skip_lines < 0:
+                raise InvalidArgumentError("Number of lines to skip must be a non-negative integer.")
+
+        # Validate date and datetime formats
+        if hasattr(self.args, 'date_format') and self.args.date_format:
+            try:
+                from datetime import datetime
+                datetime.strptime('2020-01-01', self.args.date_format)
+            except ValueError:
+                raise InvalidArgumentError(f"Invalid date format: {self.args.date_format}")
+
+        if hasattr(self.args, 'datetime_format') and self.args.datetime_format:
+            try:
+                from datetime import datetime
+                datetime.strptime('2020-01-01 12:00:00', self.args.datetime_format)
+            except ValueError:
+                raise InvalidArgumentError(f"Invalid datetime format: {self.args.datetime_format}")
+
+        # Validate that tabs and delimiter are not both specified
+        if hasattr(self.args, 'tabs') and hasattr(self.args, 'delimiter'):
+            if self.args.tabs and self.args.delimiter:
+                raise ConfigurationError("Cannot specify both --tabs and --delimiter.")
+
+        # Validate that quoting and escapechar are compatible
+        if hasattr(self.args, 'quoting') and hasattr(self.args, 'escapechar'):
+            if self.args.quoting == 3 and not self.args.escapechar:
+                raise ConfigurationError("Must specify --escapechar when using --quoting 3 (quote none).")
+
+        # Validate that no_doublequote and escapechar are compatible
+        if hasattr(self.args, 'doublequote') and hasattr(self.args, 'escapechar'):
+            if not self.args.doublequote and not self.args.escapechar:
+                raise ConfigurationError("Must specify --escapechar when using --no-doublequote.")
+
+    def _open_input_file(self, path, opened=False):
+        """ 
         Open the input file specified on the command line.
         """
         if not path or path == '-':
             # "UnsupportedOperation: It is not possible to set the encoding or newline of stream after the first read"
             if not opened:
-                sys.stdin.reconfigure(encoding=self.args.encoding)
+                try:
+                    sys.stdin.reconfigure(encoding=self.args.encoding)
+                except Exception as e:
+                    from csvkit.exceptions import FileError
+                    raise FileError(f"Failed to configure stdin encoding: {e}")
             f = sys.stdin
         else:
+            # Check if path exists and is a file
+            if not os.path.exists(path):
+                from csvkit.exceptions import FileNotFoundError
+                # Try to find similar files in the same directory
+                directory = os.path.dirname(path)
+                if not directory:
+                    directory = '.'
+                try:
+                    files = os.listdir(directory)
+                    suggestions = [f for f in files if f.lower() == os.path.basename(path).lower()]
+                    if not suggestions:
+                        # Try fuzzy matching
+                        import difflib
+                        suggestions = difflib.get_close_matches(os.path.basename(path), files, n=3, cutoff=0.6)
+                except Exception:
+                    suggestions = None
+                raise FileNotFoundError(path, suggestions)
+            
+            if not os.path.isfile(path):
+                from csvkit.exceptions import FileError
+                raise FileError(f"{path} is not a file")
+            
+            # Check if we have read permission
+            if not os.access(path, os.R_OK):
+                from csvkit.exceptions import FilePermissionError
+                raise FilePermissionError(path, "read")
+            
             extension = splitext(path)[1]
 
             if extension == '.gz':
                 func = gzip.open
+                compression_type = 'gzip'
             elif extension == '.bz2':
                 func = bz2.open
+                compression_type = 'bz2'
             elif extension == '.xz':
                 func = lzma.open
+                compression_type = 'xz'
             elif extension == '.zst' and zstandard:
                 func = zstandard.open
+                compression_type = 'zstandard'
             else:
                 func = open
+                compression_type = None
 
-            f = LazyFile(func, path, mode='rt', encoding=self.args.encoding)
+            try:
+                f = LazyFile(func, path, mode='rt', encoding=self.args.encoding)
+            except Exception as e:
+                from csvkit.exceptions import FileError, CompressionError
+                if compression_type:
+                    raise CompressionError(path, compression_type, str(e))
+                else:
+                    raise FileError(f"Failed to open file {path}: {e}")
 
         return f
 
@@ -330,22 +452,89 @@ class CSVKitUtility:
         return kwargs
 
     def _install_exception_handler(self):
-        """
-        Installs a replacement for sys.excepthook, which handles pretty-printing uncaught exceptions.
-        """
+        """ 
+        Installs a replacement for sys.excepthook, which handles pretty-printing uncaught exceptions. 
+        """ 
         def handler(t, value, traceback):
             if self.args.verbose:
                 sys.__excepthook__(t, value, traceback)
             else:
-                # Special case handling for Unicode errors, which behave very strangely
-                # when cast with unicode()
-                if t == UnicodeDecodeError:
-                    sys.stderr.write(
-                        'Your file is not "%s" encoded. Please specify the correct encoding with the --encoding flag.'
-                        ' Use the -v flag to see the complete error.\n' % self.args.encoding
-                    )
+                # Handle custom exceptions with better formatting
+                from csvkit.exceptions import (CustomException, FileNotFoundError, FilePermissionError, 
+                                               FileError, CompressionError, InvalidArgumentError, 
+                                               ConfigurationError, ColumnIdentifierError, DataError)
+                
+                # Initialize error message parts
+                error_type = ''
+                error_message = ''
+                error_hint = ''
+                
+                if isinstance(value, CustomException):
+                    # Custom exceptions already have friendly messages
+                    error_message = str(value)
+                    
+                    # Add specific hints for certain custom exceptions
+                    if isinstance(value, FileNotFoundError) and value.suggestions:
+                        suggestions = ', '.join(value.suggestions)
+                        error_hint = f'Hint: Did you mean one of these files? {suggestions}'
+                    elif isinstance(value, FilePermissionError):
+                        error_hint = 'Hint: Check if you have the necessary permissions to access this file.'
+                    elif isinstance(value, CompressionError):
+                        error_hint = f'Hint: Check if the {value.compression_type} file is valid and not corrupted.'
+                    elif isinstance(value, InvalidArgumentError):
+                        error_hint = 'Hint: Check the command-line arguments you provided.'
+                    elif isinstance(value, ConfigurationError):
+                        error_hint = 'Hint: Check if your configuration options are compatible with each other.'
+                    elif isinstance(value, ColumnIdentifierError):
+                        error_hint = 'Hint: Check if the column names or indices you provided are valid.'
+                    elif isinstance(value, DataError):
+                        error_hint = 'Hint: Check if your input data is properly formatted.'
+                elif t == UnicodeDecodeError:
+                    error_type = 'Encoding Error'
+                    error_message = f'Your file is not "{self.args.encoding}" encoded.'
+                    error_hint = 'Please specify the correct encoding with the --encoding flag.'
+                elif t == csv.Error:
+                    error_type = 'CSV Format Error'
+                    error_message = str(value)
+                    error_hint = 'Check if your CSV file is properly formatted and uses the correct delimiter.'
+                elif t == IOError or t == OSError:
+                    error_type = 'File System Error'
+                    error_message = str(value)
+                    
+                    # Add specific hints based on error message
+                    if 'No such file or directory' in str(value):
+                        error_hint = 'Check if the file path is correct and the file exists.'
+                    elif 'Permission denied' in str(value):
+                        error_hint = 'Check if you have the necessary permissions to access this file.'
+                    elif 'Is a directory' in str(value):
+                        error_hint = 'The specified path is a directory, not a file.'
+                elif t == MemoryError:
+                    error_type = 'Memory Error'
+                    error_message = str(value)
+                    error_hint = 'Try processing a smaller file or using a tool that supports streaming.'
                 else:
-                    sys.stderr.write(f'{t.__name__}: {str(value)}\n')
+                    error_type = t.__name__
+                    error_message = str(value)
+                
+                # Build the final error message
+                final_message = []
+                
+                if error_type:
+                    final_message.append(f'Error: {error_type}')
+                else:
+                    final_message.append('Error')
+                
+                if error_message:
+                    final_message.append(f'  {error_message}')
+                
+                if error_hint:
+                    final_message.append(f'  {error_hint}')
+                
+                # Add general hint about verbose mode
+                final_message.append('  Use the -v flag to see the complete error traceback.')
+                
+                # Write the error message to stderr
+                sys.stderr.write('\n'.join(final_message) + '\n')
 
         sys.excepthook = handler
 
@@ -404,12 +593,30 @@ class CSVKitUtility:
         return self.input_file
 
     def get_rows_and_column_names_and_column_ids(self, **kwargs):
-        rows = agate.csv.reader(self.skip_lines(), **kwargs)
+        # Validate input parameters
+        if 'columns' in kwargs and kwargs['columns'] is not None:
+            try:
+                # Check if columns is a valid string
+                if not isinstance(kwargs['columns'], str):
+                    from csvkit.exceptions import ColumnIdentifierError
+                    raise ColumnIdentifierError("Columns must be specified as a string")
+            except Exception as e:
+                from csvkit.exceptions import ColumnIdentifierError
+                raise ColumnIdentifierError(f"Invalid columns specification: {e}")
+        
+        try:
+            rows = agate.csv.reader(self.skip_lines(), **kwargs)
+        except Exception as e:
+            from csvkit.exceptions import CSVFormatError
+            raise CSVFormatError(self.args.input_path or 'stdin', reason=str(e))
 
         try:
             next_row = next(rows)
         except StopIteration:
             return iter([]), [], []
+        except Exception as e:
+            from csvkit.exceptions import CSVFormatError
+            raise CSVFormatError(self.args.input_path or 'stdin', reason=f"Error reading CSV: {e}")
 
         if self.args.no_header_row:
             # Peek at a row to get the number of columns.
@@ -423,14 +630,33 @@ class CSVKitUtility:
         if kwargs.get('line_numbers'):
             column_offset -= 1
 
-        column_ids = parse_column_identifiers(
-            self.args.columns,
-            column_names,
-            column_offset,
-            getattr(self.args, 'not_columns', None),
-        )
+        try:
+            column_ids = parse_column_identifiers(
+                self.args.columns,
+                column_names,
+                column_offset,
+                getattr(self.args, 'not_columns', None),
+            )
+        except Exception as e:
+            from csvkit.exceptions import ColumnIdentifierError
+            raise ColumnIdentifierError(f"Error parsing column identifiers: {e}")
 
-        return rows, column_names, column_ids
+        # Add generator to validate column count consistency
+        def validate_rows(rows):
+            expected_columns = len(column_names)
+            line_number = 2  # Start from line 2 since we already read the header/next_row
+            for row in rows:
+                actual_columns = len(row)
+                if actual_columns != expected_columns:
+                    from csvkit.exceptions import ColumnMismatchError
+                    raise ColumnMismatchError(expected_columns, actual_columns, line_number)
+                yield row
+                line_number += 1
+
+        # Chain the already read row with the rest of the rows
+        validated_rows = validate_rows(itertools.chain([next_row], rows))
+
+        return validated_rows, column_names, column_ids
 
     def print_column_names(self):
         """

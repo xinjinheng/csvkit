@@ -181,20 +181,32 @@ class CSVStat(CSVKitUtility):
 
             return
 
-        sniff_limit = self.args.sniff_limit if self.args.sniff_limit != -1 else None
-        table = agate.Table.from_csv(
-            self.input_file,
-            skip_lines=self.args.skip_lines,
-            sniff_limit=sniff_limit,
-            column_types=self.get_column_types(),
-            **self.reader_kwargs,
-        )
+        try:
+            sniff_limit = self.args.sniff_limit if self.args.sniff_limit != -1 else None
+            table = agate.Table.from_csv(
+                self.input_file,
+                skip_lines=self.args.skip_lines,
+                sniff_limit=sniff_limit,
+                column_types=self.get_column_types(),
+                **self.reader_kwargs,
+            )
 
-        column_ids = parse_column_identifiers(
-            self.args.columns,
-            table.column_names,
-            self.get_column_offset(),
-        )
+            # 检查表格是否为空
+            if len(table.rows) == 0:
+                self.error_file.write("Error: Input CSV file is empty.")
+                return
+
+            column_ids = parse_column_identifiers(
+                self.args.columns,
+                table.column_names,
+                self.get_column_offset(),
+            )
+        except Exception as e:
+            self.error_file.write(f"Error: Failed to load or process input CSV file: {e}")
+            if self.args.verbose:
+                import traceback
+                self.error_file.write(traceback.format_exc())
+            return
 
         kwargs = {}
 
@@ -226,6 +238,22 @@ class CSVStat(CSVKitUtility):
 
     def _calculate_stat(self, table, column_id, op_name, op_data, **kwargs):
         getter = globals().get(f'get_{op_name}')
+        column = table.columns[column_id]
+        column_name = table.column_names[column_id]
+
+        # 检查空列情况
+        if column.is_nullable and all(column.is_null(row) for row in table.rows):
+            if op_name in ['nulls', 'nonnulls', 'unique']:
+                # 对于空列，nulls为True，nonnulls为0，unique为0
+                if op_name == 'nulls':
+                    return True
+                elif op_name == 'nonnulls':
+                    return 0
+                elif op_name == 'unique':
+                    return 0
+            else:
+                # 其他统计操作对于空列返回None
+                return None
 
         with warnings.catch_warnings():
             warnings.simplefilter('ignore', agate.NullCalculationWarning)
@@ -235,14 +263,41 @@ class CSVStat(CSVKitUtility):
                     return getter(table, column_id, **kwargs)
 
                 op = op_data['aggregation']
-                v = table.aggregate(op(column_id))
+                if op is None:
+                    return None
+
+                # 处理可能的异常值
+                if column.data_type.__class__.__name__ == 'Number':
+                    # 对于数值列，尝试处理异常值
+                    try:
+                        v = table.aggregate(op(column_id))
+                    except (OverflowError, ValueError, ZeroDivisionError) as e:
+                        # 处理数值计算异常
+                        if op_name in ['sum', 'mean', 'stdev']:
+                            # 对于可能受异常值影响的统计，返回None
+                            return None
+                        else:
+                            # 其他统计尝试继续执行
+                            raise e
+                else:
+                    # 非数值列直接计算
+                    v = table.aggregate(op(column_id))
 
                 if self.is_finite_decimal(v) and not self.args.json_output:
-                    return format_decimal(v, self.args.decimal_format, self.args.no_grouping_separator)
+                    try:
+                        return format_decimal(v, self.args.decimal_format, self.args.no_grouping_separator)
+                    except (ValueError, locale.Error) as e:
+                        # 处理格式化异常，返回原始值
+                        return v
 
                 return v
-            except Exception:
-                pass
+            except (agate.NullCalculationWarning, Exception) as e:
+                # 记录异常但不中断执行
+                if self.args.verbose:
+                    import traceback
+                    self.error_file.write(f"Warning: Failed to calculate {op_name} for column {column_name}: {e}")
+                    self.error_file.write(traceback.format_exc())
+                return None
 
     def print_one(self, table, column_id, op_name, label=True, **kwargs):
         """
@@ -364,7 +419,14 @@ class CSVStat(CSVKitUtility):
 
 
 def format_decimal(d, f='%.3f', no_grouping_separator=False):
-    return locale.format_string(f, d, grouping=not no_grouping_separator).rstrip('0').rstrip('.')
+    try:
+        # 处理可能的格式化异常
+        result = locale.format_string(f, d, grouping=not no_grouping_separator)
+        # 移除末尾的0和小数点
+        return result.rstrip('0').rstrip('.') if '.' in result else result
+    except (ValueError, locale.Error) as e:
+        # 处理格式化异常，返回原始值的字符串表示
+        return str(d)
 
 
 # These are accessed via: globals().get(f'get_{op_name}')
@@ -377,11 +439,34 @@ def get_unique(table, column_id, **kwargs):
 
 
 def get_freq(table, column_id, freq_count=5, **kwargs):
-    values = table.columns[column_id].values()
-    return [
-        {'value': r[0], 'count': r[1]}
-        for r in Counter(values).most_common(freq_count)
-    ]
+    column = table.columns[column_id]
+    values = column.values()
+    
+    # 处理空列或只有空值的情况
+    if not values or all(v is None for v in values):
+        return []
+    
+    # 过滤掉空值
+    non_null_values = [v for v in values if v is not None]
+    
+    # 处理只有空值的情况
+    if not non_null_values:
+        return []
+    
+    try:
+        # 计算频率分布
+        frequency = Counter(non_null_values).most_common(freq_count)
+        return [
+            {'value': r[0], 'count': r[1]}
+            for r in frequency
+        ]
+    except Exception as e:
+        # 处理频率计算异常
+        if kwargs.get('verbose', False):
+            import traceback
+            print(f"Warning: Failed to calculate frequency for column {column.name}: {e}")
+            print(traceback.format_exc())
+        return []
 
 
 def launch_new_instance():

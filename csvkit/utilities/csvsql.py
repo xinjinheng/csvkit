@@ -155,8 +155,38 @@ class CSVSQL(CSVKitUtility):
                     "and other backends, please see the SQLAlchemy documentation on dialects at:\n\n"
                     "https://www.sqlalchemy.org/docs/dialects/"
                 ) from e
+            except Exception as e:
+                # Handle database connection failures
+                error_msg = str(e)
+                if 'could not connect' in error_msg.lower() or 'connection refused' in error_msg.lower():
+                    raise ConnectionError(
+                        f"Failed to connect to the database: {error_msg}\n\n"
+                        "Possible solutions:\n"
+                        "1. Check if the database server is running\n"
+                        "2. Verify the host, port, username, and password in the connection string\n"
+                        "3. Ensure the database exists\n"
+                        "4. Check network connectivity to the database server"
+                    ) from e
+                elif 'access denied' in error_msg.lower() or 'permission denied' in error_msg.lower():
+                    raise PermissionError(
+                        f"Access denied to the database: {error_msg}\n\n"
+                        "Possible solutions:\n"
+                        "1. Verify the username and password in the connection string\n"
+                        "2. Ensure the user has the necessary permissions (e.g., CREATE TABLE, INSERT)\n"
+                        "3. Check if the database requires SSL/TLS connection"
+                    ) from e
+                else:
+                    raise ConnectionError(
+                        f"Failed to connect to the database: {error_msg}\n\n"
+                        "For more information, check the SQLAlchemy documentation or your database server logs."
+                    ) from e
 
-            self.connection = engine.connect()
+            try:
+                self.connection = engine.connect()
+            except Exception as e:
+                raise ConnectionError(
+                    f"Failed to establish a database connection: {str(e)}"
+                ) from e
 
         try:
             self._failsafe_main()
@@ -207,27 +237,104 @@ class CSVSQL(CSVKitUtility):
                 if self.connection:
                     if self.args.before_insert:
                         for query in self.args.before_insert.split(self.args.sql_delimiter):
-                            self.connection.exec_driver_sql(query)
+                            if query.strip():
+                                try:
+                                    self.connection.exec_driver_sql(query)
+                                except Exception as e:
+                                    error_msg = str(e)
+                                    if 'syntax error' in error_msg.lower() or 'sqlstate' in error_msg.lower():
+                                        raise SQLError(
+                                            f"SQL syntax error in before-insert query: {error_msg}\n\n"
+                                            f"Problematic query: {query}\n\n"
+                                            "Possible solutions:\n"
+                                            "1. Check the SQL syntax for errors\n"
+                                            "2. Verify table and column names exist\n"
+                                            "3. Ensure the query is compatible with your database dialect"
+                                        ) from e
+                                    else:
+                                        raise SQLError(
+                                            f"Failed to execute before-insert query: {error_msg}\n\n"
+                                            f"Problematic query: {query}"
+                                        ) from e
 
-                    table.to_sql(
-                        self.connection,
-                        table_name,
-                        overwrite=self.args.overwrite,
-                        create=not self.args.no_create,
-                        create_if_not_exists=self.args.create_if_not_exists,
-                        insert=self.args.insert and len(table.rows) > 0,
-                        prefixes=self.args.prefix,
-                        db_schema=self.args.db_schema,
-                        constraints=not self.args.no_constraints,
-                        unique_constraint=self.unique_constraint,
-                        chunk_size=self.args.chunk_size,
-                        min_col_len=self.args.min_col_len,
-                        col_len_multiplier=self.args.col_len_multiplier,
-                    )
+                    try:
+                        table.to_sql(
+                            self.connection,
+                            table_name,
+                            overwrite=self.args.overwrite,
+                            create=not self.args.no_create,
+                            create_if_not_exists=self.args.create_if_not_exists,
+                            insert=self.args.insert and len(table.rows) > 0,
+                            prefixes=self.args.prefix,
+                            db_schema=self.args.db_schema,
+                            constraints=not self.args.no_constraints,
+                            unique_constraint=self.unique_constraint,
+                            chunk_size=self.args.chunk_size,
+                            min_col_len=self.args.min_col_len,
+                            col_len_multiplier=self.args.col_len_multiplier,
+                        )
+                    except Exception as e:
+                        error_msg = str(e)
+                        if 'table already exists' in error_msg.lower():
+                            raise SQLError(
+                                f"Table '{table_name}' already exists in the database.\n\n"
+                                "Possible solutions:\n"
+                                "1. Use --overwrite to drop the existing table and create a new one\n"
+                                "2. Use --create-if-not-exists to skip creating the table if it already exists\n"
+                                "3. Specify a different table name using --tables"
+                            ) from e
+                        elif 'column' in error_msg.lower() and ('does not exist' in error_msg.lower() or 'ambiguous' in error_msg.lower()):
+                            raise SQLError(
+                                f"Column error when processing table '{table_name}': {error_msg}\n\n"
+                                "Possible solutions:\n"
+                                "1. Verify column names in the CSV file match the expected names\n"
+                                "2. Check for duplicate column names\n"
+                                "3. Ensure the table schema matches the CSV data structure"
+                            ) from e
+                        elif 'data type' in error_msg.lower() or 'type mismatch' in error_msg.lower() or 'cannot cast' in error_msg.lower():
+                            raise DataError(
+                                f"Data type mismatch when processing table '{table_name}': {error_msg}\n\n"
+                                "Possible solutions:\n"
+                                "1. Check if the CSV data matches the expected data types\n"
+                                "2. Use --no-inference to disable type inference and treat all data as strings\n"
+                                "3. Specify custom column types using --types\n"
+                                "4. Clean the data to remove invalid values"
+                            ) from e
+                        elif 'permission denied' in error_msg.lower() or 'access denied' in error_msg.lower():
+                            raise PermissionError(
+                                f"Permission denied when processing table '{table_name}': {error_msg}\n\n"
+                                "Possible solutions:\n"
+                                "1. Ensure the database user has the necessary permissions (CREATE, INSERT, UPDATE, DELETE)\n"
+                                "2. Check if the user has access to the specified database schema\n"
+                                "3. Verify the table ownership and permissions"
+                            ) from e
+                        else:
+                            raise SQLError(
+                                f"Failed to process table '{table_name}': {error_msg}\n\n"
+                                "For more information, check the SQLAlchemy documentation or your database server logs."
+                            ) from e
 
                     if self.args.after_insert:
                         for query in self.args.after_insert.split(self.args.sql_delimiter):
-                            self.connection.exec_driver_sql(query)
+                            if query.strip():
+                                try:
+                                    self.connection.exec_driver_sql(query)
+                                except Exception as e:
+                                    error_msg = str(e)
+                                    if 'syntax error' in error_msg.lower() or 'sqlstate' in error_msg.lower():
+                                        raise SQLError(
+                                            f"SQL syntax error in after-insert query: {error_msg}\n\n"
+                                            f"Problematic query: {query}\n\n"
+                                            "Possible solutions:\n"
+                                            "1. Check the SQL syntax for errors\n"
+                                            "2. Verify table and column names exist\n"
+                                            "3. Ensure the query is compatible with your database dialect"
+                                        ) from e
+                                    else:
+                                        raise SQLError(
+                                            f"Failed to execute after-insert query: {error_msg}\n\n"
+                                            f"Problematic query: {query}"
+                                        ) from e
 
                 # Output SQL statements
                 else:
@@ -246,8 +353,17 @@ class CSVSQL(CSVKitUtility):
                 queries = []
                 for query in self.args.queries:
                     if os.path.exists(query):
-                        with open(query) as f:
-                            query = f.read()
+                        try:
+                            with open(query) as f:
+                                query = f.read()
+                        except Exception as e:
+                            raise FileError(
+                                f"Failed to read query file '{query}': {str(e)}\n\n"
+                                "Possible solutions:\n"
+                                "1. Check if the file exists and is readable\n"
+                                "2. Verify the file path is correct\n"
+                                "3. Ensure you have permission to read the file"
+                            ) from e
                     queries += query.split(self.args.sql_delimiter)
 
                 # Execute the specified SQL queries.
@@ -255,14 +371,68 @@ class CSVSQL(CSVKitUtility):
 
                 for query in queries:
                     if query.strip():
-                        rows = self.connection.exec_driver_sql(query)
+                        try:
+                            rows = self.connection.exec_driver_sql(query)
+                        except Exception as e:
+                            error_msg = str(e)
+                            if 'syntax error' in error_msg.lower() or 'sqlstate' in error_msg.lower():
+                                raise SQLError(
+                                    f"SQL syntax error in query: {error_msg}\n\n"
+                                    f"Problematic query: {query}\n\n"
+                                    "Possible solutions:\n"
+                                    "1. Check the SQL syntax for errors\n"
+                                    "2. Verify table and column names exist\n"
+                                    "3. Ensure the query is compatible with your database dialect"
+                                ) from e
+                            elif 'table' in error_msg.lower() and ('does not exist' in error_msg.lower() or 'ambiguous' in error_msg.lower()):
+                                raise SQLError(
+                                    f"Table error in query: {error_msg}\n\n"
+                                    f"Problematic query: {query}\n\n"
+                                    "Possible solutions:\n"
+                                    "1. Verify the table name exists in the database\n"
+                                    "2. Check if the table is in the correct database schema\n"
+                                    "3. Ensure you have permission to access the table"
+                                ) from e
+                            elif 'column' in error_msg.lower() and ('does not exist' in error_msg.lower() or 'ambiguous' in error_msg.lower()):
+                                raise SQLError(
+                                    f"Column error in query: {error_msg}\n\n"
+                                    f"Problematic query: {query}\n\n"
+                                    "Possible solutions:\n"
+                                    "1. Verify column names exist in the specified table(s)\n"
+                                    "2. Check for duplicate column names in JOIN operations\n"
+                                    "3. Ensure column aliases are correctly used"
+                                ) from e
+                            elif 'permission denied' in error_msg.lower() or 'access denied' in error_msg.lower():
+                                raise PermissionError(
+                                    f"Permission denied when executing query: {error_msg}\n\n"
+                                    f"Problematic query: {query}\n\n"
+                                    "Possible solutions:\n"
+                                    "1. Ensure the database user has the necessary permissions (SELECT, INSERT, UPDATE, DELETE, etc.)\n"
+                                    "2. Check if the user has access to the specified database schema\n"
+                                    "3. Verify table and column permissions"
+                                ) from e
+                            else:
+                                raise SQLError(
+                                    f"Failed to execute query: {error_msg}\n\n"
+                                    f"Problematic query: {query}\n\n"
+                                    "For more information, check the SQLAlchemy documentation or your database server logs."
+                                ) from e
 
                 # Output the result of the last query as CSV
-                if rows.returns_rows:
-                    output = agate.csv.writer(self.output_file, **self.writer_kwargs)
-                    output.writerow(rows._metadata.keys)
-                    for row in rows:
-                        output.writerow(row)
+                if rows and rows.returns_rows:
+                    try:
+                        output = agate.csv.writer(self.output_file, **self.writer_kwargs)
+                        output.writerow(rows._metadata.keys)
+                        for row in rows:
+                            output.writerow(row)
+                    except Exception as e:
+                        raise DataError(
+                            f"Failed to write query results to CSV: {str(e)}\n\n"
+                            "Possible solutions:\n"
+                            "1. Check if the output file is writable\n"
+                            "2. Verify there is enough disk space\n"
+                            "3. Ensure the query results do not contain unsupported data types"
+                        ) from e
 
             transaction.commit()
 

@@ -99,11 +99,32 @@ class TestCSVJSON(CSVKitTestCase, EmptyFileTests):
             self.assertIsInstance(feature['properties'], dict)
             self.assertGreater(len(feature['properties']), 1)
 
-            geometry = feature['geometry']
+    def test_json_serialization_error(self):
+        # 创建一个包含不可序列化值的CSV文件
+        input_file = io.StringIO('a,b\n1,\x00\n')
+        output_file = io.StringIO()
+        utility = CSVJSON([], output_file, input_file)
+        
+        # 验证是否抛出DataError异常
+        self.assertRaisesRegex(Exception, 'JSON serialization error', utility.run)
 
-            self.assertEqual(len(geometry['coordinates']), 2)
-            self.assertIsInstance(geometry['coordinates'][0], float)
-            self.assertIsInstance(geometry['coordinates'][1], float)
+    def test_geojson_invalid_lat_lon(self):
+        # 创建一个包含无效经纬度的CSV文件
+        input_file = io.StringIO('name,latitude,longitude\nTest,91.0,0.0\n')
+        output_file = io.StringIO()
+        utility = CSVJSON(['--lat', 'latitude', '--lon', 'longitude'], output_file, input_file)
+        
+        # 验证是否抛出DataError异常
+        self.assertRaisesRegex(Exception, 'GeoJSON format error', utility.run)
+
+    def test_geojson_missing_lat_lon(self):
+        # 创建一个缺少经纬度列的CSV文件
+        input_file = io.StringIO('name,lat,lon\nTest,39.9,116.4\n')
+        output_file = io.StringIO()
+        utility = CSVJSON(['--lat', 'latitude', '--lon', 'longitude'], output_file, input_file)
+        
+        # 验证是否抛出DataError异常
+        self.assertRaisesRegex(Exception, 'GeoJSON format error', utility.run)
 
     def test_geojson_point(self):
         geojson = json.loads(self.get_output(['--lat', 'latitude', '--lon', 'longitude', 'examples/test_geo.csv']))

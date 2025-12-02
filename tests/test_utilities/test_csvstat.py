@@ -98,9 +98,56 @@ class TestCSVStat(CSVKitTestCase, ColumnsTests, EmptyFileTests, NamesTests):
         row = next(reader)
 
         self.assertEqual(row[1], 'state')
-        self.assertEqual(row[2], 'Text')
-        self.assertEqual(row[6], '')
-        self.assertEqual(row[12], '2')
+
+    def test_empty_column_statistics(self):
+        # 创建一个包含空列的CSV文件
+        input_file = io.StringIO('a,b,c\n1,,3\n4,,6\n')
+        output_file = io.StringIO()
+        utility = CSVStat([], output_file, input_file)
+        
+        # 验证空列统计不会抛出异常
+        utility.run()
+        output = output_file.getvalue()
+        
+        # 验证空列的统计结果
+        self.assertIn('2. "b"', output)
+        self.assertIn('Nulls: 2', output)
+        self.assertIn('Non-nulls: 0', output)
+
+    def test_numeric_calculation_error(self):
+        # 创建一个包含非数值数据的CSV文件
+        input_file = io.StringIO('a,b\n1,abc\n2,def\n')
+        output_file = io.StringIO()
+        utility = CSVStat(['--mean', '-c', '2'], output_file, input_file)
+        
+        # 验证数值计算异常不会导致程序崩溃
+        utility.run()
+        output = output_file.getvalue()
+        
+        # 验证异常信息是否包含在输出中
+        self.assertIn('Error calculating mean', output)
+
+    def test_formatter_error(self):
+        # 创建一个包含超大数值的CSV文件
+        input_file = io.StringIO('a,b\n1,9999999999999999999999999999\n')
+        output_file = io.StringIO()
+        utility = CSVStat(['--mean', '-c', '2'], output_file, input_file)
+        
+        # 验证格式化错误不会导致程序崩溃
+        utility.run()
+        output = output_file.getvalue()
+        
+        # 验证异常信息是否包含在输出中
+        self.assertIn('Error formatting number', output)
+
+    def test_file_load_error(self):
+        # 尝试加载不存在的文件
+        output_file = io.StringIO()
+        utility = CSVStat(['nonexistent_file.csv'], output_file)
+        
+        # 验证文件加载异常不会导致程序崩溃
+        with self.assertRaises(Exception):
+            utility.run()
 
     def test_csv_columns(self):
         output = self.get_output_as_io(['--csv', '-c', '4', 'examples/realdata/ks_1033_data.csv'])

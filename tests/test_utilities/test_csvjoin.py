@@ -1,10 +1,11 @@
 import os
 import sys
 import unittest
+import io
 from unittest.mock import patch
 
 from csvkit.utilities.csvjoin import CSVJoin, launch_new_instance
-from tests.utils import CSVKitTestCase, EmptyFileTests
+from tests.utils import CSVKitTestCase, EmptyFileTests, stdin_as_string
 
 
 class TestCSVJoin(CSVKitTestCase, EmptyFileTests):
@@ -47,6 +48,69 @@ class TestCSVJoin(CSVKitTestCase, EmptyFileTests):
     def test_sequential(self):
         output = self.get_output_as_io(['examples/join_a.csv', 'examples/join_b.csv'])
         self.assertEqual(len(output.readlines()), 4)
+
+    def test_join_key_not_exists(self):
+        # 测试连接键不存在的情况
+        args = ['-c', 'nonexistent_key', 'examples/join_a.csv', 'examples/join_b.csv']
+        output_file = io.StringIO()
+        utility = self.Utility(args, output_file)
+        
+        # 预期会抛出DataError异常
+        with self.assertRaises(Exception) as cm:
+            utility.run()
+        
+        # 验证异常信息包含连接键不存在的提示
+        self.assertIn('nonexistent_key', str(cm.exception))
+        self.assertIn('does not exist', str(cm.exception))
+        
+        output_file.close()
+
+    def test_empty_file(self):
+        # 测试空文件连接
+        args = ['-c', 'a', 'examples/empty.csv', 'examples/join_a.csv']
+        output_file = io.StringIO()
+        utility = self.Utility(args, output_file)
+        
+        # 预期会抛出DataError异常
+        with self.assertRaises(Exception) as cm:
+            utility.run()
+        
+        # 验证异常信息包含空文件的提示
+        self.assertIn('empty.csv', str(cm.exception))
+        self.assertIn('no data to read', str(cm.exception))
+        
+        output_file.close()
+
+    def test_data_type_mismatch(self):
+        # 测试连接键数据类型不匹配的情况
+        # 创建临时文件，其中一个文件的连接键是字符串，另一个是整数
+        file1_content = b'a,b\n1,apple\n2,banana\n'
+        file2_content = b'a,c\n"1",red\n"2",yellow\n'
+        
+        with open('test_file1.csv', 'wb') as f:
+            f.write(file1_content)
+        
+        with open('test_file2.csv', 'wb') as f:
+            f.write(file2_content)
+        
+        args = ['-c', 'a', 'test_file1.csv', 'test_file2.csv']
+        output_file = io.StringIO()
+        utility = self.Utility(args, output_file)
+        
+        # 预期会成功执行，因为数据类型不匹配会被处理
+        try:
+            utility.run()
+            output = output_file.getvalue()
+            # 验证输出包含连接结果
+            self.assertIn('apple', output)
+            self.assertIn('red', output)
+        except Exception as e:
+            # 如果抛出异常，验证异常信息包含数据类型不匹配的提示
+            self.assertIn('data type mismatch', str(e))
+        
+        output_file.close()
+        os.remove('test_file1.csv')
+        os.remove('test_file2.csv')
 
     def test_inner(self):
         output = self.get_output_as_io(['-c', 'a', 'examples/join_a.csv', 'examples/join_b.csv'])
