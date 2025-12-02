@@ -5,8 +5,10 @@ import sys
 import agate
 import agatesql  # noqa: F401
 from sqlalchemy import create_engine, dialects
+from sqlalchemy.exc import SQLAlchemyError, ProgrammingError
 
 from csvkit.cli import CSVKitUtility, isatty, parse_list
+from csvkit.exceptions import SQLSyntaxError
 
 try:
     import importlib_metadata
@@ -207,7 +209,15 @@ class CSVSQL(CSVKitUtility):
                 if self.connection:
                     if self.args.before_insert:
                         for query in self.args.before_insert.split(self.args.sql_delimiter):
-                            self.connection.exec_driver_sql(query)
+                            if query.strip():
+                                try:
+                                    self.connection.exec_driver_sql(query)
+                                except ProgrammingError as e:
+                                    # 捕获SQL语法错误
+                                    raise SQLSyntaxError(f'Invalid SQL syntax in before-insert query: {query.strip()}\nError: {str(e)}') from e
+                                except SQLAlchemyError as e:
+                                    # 捕获其他SQL错误
+                                    raise SQLSyntaxError(f'Error executing before-insert SQL query: {query.strip()}\nError: {str(e)}') from e
 
                     table.to_sql(
                         self.connection,
@@ -227,7 +237,15 @@ class CSVSQL(CSVKitUtility):
 
                     if self.args.after_insert:
                         for query in self.args.after_insert.split(self.args.sql_delimiter):
-                            self.connection.exec_driver_sql(query)
+                            if query.strip():
+                                try:
+                                    self.connection.exec_driver_sql(query)
+                                except ProgrammingError as e:
+                                    # 捕获SQL语法错误
+                                    raise SQLSyntaxError(f'Invalid SQL syntax in after-insert query: {query.strip()}\nError: {str(e)}') from e
+                                except SQLAlchemyError as e:
+                                    # 捕获其他SQL错误
+                                    raise SQLSyntaxError(f'Error executing after-insert SQL query: {query.strip()}\nError: {str(e)}') from e
 
                 # Output SQL statements
                 else:
@@ -255,10 +273,17 @@ class CSVSQL(CSVKitUtility):
 
                 for query in queries:
                     if query.strip():
-                        rows = self.connection.exec_driver_sql(query)
+                        try:
+                            rows = self.connection.exec_driver_sql(query)
+                        except ProgrammingError as e:
+                            # 捕获SQL语法错误
+                            raise SQLSyntaxError(f'Invalid SQL syntax in query: {query.strip()}\nError: {str(e)}') from e
+                        except SQLAlchemyError as e:
+                            # 捕获其他SQL错误
+                            raise SQLSyntaxError(f'Error executing SQL query: {query.strip()}\nError: {str(e)}') from e
 
                 # Output the result of the last query as CSV
-                if rows.returns_rows:
+                if rows and rows.returns_rows:
                     output = agate.csv.writer(self.output_file, **self.writer_kwargs)
                     output.writerow(rows._metadata.keys)
                     for row in rows:

@@ -5,6 +5,7 @@ import sys
 import agate
 
 from csvkit.cli import CSVKitUtility, isatty, match_column_identifier
+from csvkit.exceptions import JoinKeyError, DataTypeConversionError
 
 
 class CSVJoin(CSVKitUtility):
@@ -58,8 +59,7 @@ class CSVJoin(CSVKitUtility):
                 join_column_names = join_column_names * len(self.input_files)
 
             if len(join_column_names) != len(self.input_files):
-                self.argparser.error('The number of join column names must match the number of files, or be a single '
-                                     'column name that exists in all files.')
+                self.argparser.error('The number of join column names must match the number of files, or be a single '\n                                     'column name that exists in all files.')
 
         if (self.args.left_join or self.args.right_join or self.args.outer_join) and not self.args.columns:
             self.argparser.error('You must provide join column names when performing an outer join.')
@@ -85,6 +85,23 @@ class CSVJoin(CSVKitUtility):
 
         if self.args.columns:
             for i, table in enumerate(tables):
+                # 检查连接键是否存在
+                if join_column_names[i] not in table.column_names:
+                    raise JoinKeyError(join_column_names[i], f'Column not found in file {i+1}')
+                
+                # 检查所有连接键的数据类型是否一致
+                if i > 0:
+                    prev_table = tables[i-1]
+                    prev_column = prev_table.columns[join_column_ids[i-1]]
+                    current_column = table.columns[match_column_identifier(table.column_names, join_column_names[i])]
+                    
+                    if type(prev_column.data_type) != type(current_column.data_type):
+                        raise DataTypeConversionError(
+                            join_column_names[i],
+                            f'{type(prev_column.data_type).__name__} (from file {i})',
+                            f'Data type mismatch: file {i} has type {type(prev_column.data_type).__name__}, file {i+1} has type {type(current_column.data_type).__name__}'
+                        )
+                
                 join_column_ids.append(match_column_identifier(table.column_names, join_column_names[i]))
 
         jointab = tables[0]
