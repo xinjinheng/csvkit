@@ -48,6 +48,72 @@ class TestCSVSQL(CSVKitTestCase, EmptyFileTests):
             ['--overwrite'],
             ['--before-insert'],
             ['--after-insert'],
+
+    def test_sql_syntax_error(self):
+        # 测试SQL语法错误
+        args = ['--query', 'SELECT * FROM nonexistent_table WHERE column = ', 'examples/dummy.csv']
+        output_file = io.StringIO()
+        utility = self.Utility(args, output_file)
+        
+        # 预期会抛出SQLError异常
+        with self.assertRaises(Exception) as cm:
+            utility.run()
+        
+        # 验证异常信息包含SQL语法错误的提示
+        self.assertIn('syntax error', str(cm.exception))
+        self.assertIn('SQL query', str(cm.exception))
+        
+        output_file.close()
+
+    def test_database_connection_failure(self):
+        # 测试数据库连接失败
+        args = ['--db', 'postgresql://nonexistent_user:nonexistent_password@nonexistent_host:5432/nonexistent_db', 'examples/dummy.csv']
+        output_file = io.StringIO()
+        utility = self.Utility(args, output_file)
+        
+        # 预期会抛出ConnectionError异常
+        with self.assertRaises(Exception) as cm:
+            utility.run()
+        
+        # 验证异常信息包含数据库连接失败的提示
+        self.assertIn('connection failed', str(cm.exception))
+        self.assertIn('nonexistent_host', str(cm.exception))
+        
+        output_file.close()
+
+    def test_table_not_exists(self):
+        # 测试表不存在的情况
+        args = ['--query', 'SELECT * FROM nonexistent_table', 'examples/dummy.csv']
+        output_file = io.StringIO()
+        utility = self.Utility(args, output_file)
+        
+        # 预期会抛出SQLError异常
+        with self.assertRaises(Exception) as cm:
+            utility.run()
+        
+        # 验证异常信息包含表不存在的提示
+        self.assertIn('nonexistent_table', str(cm.exception))
+        self.assertIn('does not exist', str(cm.exception))
+        
+        output_file.close()
+
+    def test_data_type_mismatch(self):
+        # 测试数据类型不匹配的情况
+        args = ['--query', 'SELECT * FROM dummy WHERE a = \'string_value\'', 'examples/dummy.csv']
+        output_file = io.StringIO()
+        utility = self.Utility(args, output_file)
+        
+        # 预期会成功执行，因为数据类型不匹配会被处理
+        try:
+            utility.run()
+            output = output_file.getvalue()
+            # 验证输出不包含任何行（因为数据类型不匹配）
+            self.assertEqual(len(output.splitlines()), 1)  # 只有表头
+        except Exception as e:
+            # 如果抛出异常，验证异常信息包含数据类型不匹配的提示
+            self.assertIn('data type mismatch', str(e))
+        
+        output_file.close()
             ['--chunk-size', '1'],
         ):
             with self.subTest(args=args):

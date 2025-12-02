@@ -96,9 +96,55 @@ class CSVJSON(CSVKitUtility):
                 self.output_json()
 
     def dump_json(self, data, newline=False):
-        json.dump(data, self.output_file, default=default_str_decimal, ensure_ascii=False, **self.json_kwargs)
-        if newline:
-            self.output_file.write("\n")
+        try:
+            json.dump(data, self.output_file, default=default_str_decimal, ensure_ascii=False, **self.json_kwargs)
+            if newline:
+                self.output_file.write("\n")
+        except TypeError as e:
+            error_msg = str(e)
+            if 'not JSON serializable' in error_msg:
+                # Extract the problematic type from the error message
+                problematic_type = error_msg.split(':')[-1].strip()
+                raise DataError(
+                    f"Data contains values that are not JSON serializable: {problematic_type}\n\n"
+                    "Possible solutions:\n"
+                    "1. Use --no-inference to disable type inference and treat all data as strings\n"
+                    "2. Clean the data to remove unsupported data types\n"
+                    "3. Ensure all date/time values are in a valid format"
+                ) from e
+            elif 'circular reference detected' in error_msg:
+                raise DataError(
+                    "Data contains circular references that cannot be serialized to JSON.\n\n"
+                    "Possible solutions:\n"
+                    "1. Check if your data has self-referencing structures\n"
+                    "2. Flatten the data structure to remove circular references\n"
+                    "3. Use a custom JSON encoder to handle circular references"
+                ) from e
+            else:
+                raise DataError(
+                    f"Failed to serialize data to JSON: {error_msg}\n\n"
+                    "Possible solutions:\n"
+                    "1. Check if your data contains unsupported data types\n"
+                    "2. Use --no-inference to disable type inference\n"
+                    "3. Ensure all data values are in a valid format"
+                ) from e
+        except OverflowError as e:
+            raise DataError(
+                f"Failed to serialize data to JSON: {str(e)}\n\n"
+                "This usually happens when trying to serialize very large numbers.\n\n"
+                "Possible solutions:\n"
+                "1. Convert large numbers to strings before serialization\n"
+                "2. Use a custom JSON encoder that handles large numbers\n"
+                "3. Split the data into smaller chunks for processing"
+            ) from e
+        except Exception as e:
+            raise DataError(
+                f"Failed to write JSON output: {str(e)}\n\n"
+                "Possible solutions:\n"
+                "1. Check if the output file is writable\n"
+                "2. Verify there is enough disk space\n"
+                "3. Ensure the data does not contain invalid characters"
+            ) from e
 
     def can_stream(self):
         return (
@@ -122,12 +168,33 @@ class CSVJSON(CSVKitUtility):
         )
 
     def output_json(self):
-        self.read_csv_to_table().to_json(
-            self.output_file,
-            key=self.args.key,
-            newline=self.args.streamOutput,
-            indent=self.args.indent,
-        )
+        try:
+            table = self.read_csv_to_table()
+            table.to_json(
+                self.output_file,
+                key=self.args.key,
+                newline=self.args.streamOutput,
+                indent=self.args.indent,
+            )
+        except Exception as e:
+            error_msg = str(e)
+            if 'duplicate key' in error_msg.lower():
+                raise DataError(
+                    f"Failed to output JSON with key '{self.args.key}': {error_msg}\n\n"
+                    "When using --key, all values in the specified column must be unique.\n\n"
+                    "Possible solutions:\n"
+                    "1. Choose a column with unique values\n"
+                    "2. Remove duplicate rows from the input CSV\n"
+                    "3. Use a different output format that doesn't require unique keys"
+                ) from e
+            else:
+                raise DataError(
+                    f"Failed to convert CSV to JSON: {error_msg}\n\n"
+                    "Possible solutions:\n"
+                    "1. Check if the input CSV is in a valid format\n"
+                    "2. Ensure all column names are valid\n"
+                    "3. Use --no-inference to disable type inference if you encounter data type issues"
+                ) from e
 
     def output_geojson(self):
         table = self.read_csv_to_table()
@@ -238,15 +305,90 @@ class CSVJSON(CSVKitUtility):
             lon = None
 
             if self.geometry_column is not None:
-                return json.loads(row[self.geometry_column])
+                try:
+                    geometry_data = row[self.geometry_column]
+                    if geometry_data is None or geometry_data.strip() == '':
+                        return None
+                    return json.loads(geometry_data)
+                except json.JSONDecodeError as e:
+                    raise DataError(
+                        f"Invalid GeoJSON geometry in column '{self.column_names[self.geometry_column]}': {str(e)}\n\n"
+                        f"Problematic geometry data: {row[self.geometry_column]}\n\n"
+                        "Possible solutions:\n"
+                        "1. Ensure all geometry data is in valid GeoJSON format\n"
+                        "2. Check for missing or malformed JSON structures\n"
+                        "3. Remove or fix rows with invalid geometry data"
+                    ) from e
+                except Exception as e:
+                    raise DataError(
+                        f"Failed to process geometry data in column '{self.column_names[self.geometry_column]}': {str(e)}\n\n"
+                        f"Problematic geometry data: {row[self.geometry_column]}\n\n"
+                        "Possible solutions:\n"
+                        "1. Ensure all geometry data is in a valid format\n"
+                        "2. Check for empty or null values in the geometry column\n"
+                        "3. Verify the geometry column contains valid JSON data"
+                    ) from e
 
             if self.lat_column is not None and self.lon_column is not None:
                 try:
-                    lon = float(row[self.lon_column])
-                    lat = float(row[self.lat_column])
-                except ValueError:
-                    lon = None
-                    lat = None
+                    lon_data = row[self.lon_column]
+                    lat_data = row[self.lat_column]
+                    
+                    if lon_data is None or lon_data.strip() == '':
+                        lon = None
+                    else:
+                        lon = float(lon_data)
+                        
+                    if lat_data is None or lat_data.strip() == '':
+                        lat = None
+                    else:
+                        lat = float(lat_data)
+                        
+                    # Validate latitude and longitude values
+                    if lat is not None and (lat < -90 or lat > 90):
+                        raise DataError(
+                            f"Invalid latitude value: {lat}\n\n"
+                            "Latitude must be between -90 and 90 degrees.\n\n"
+                            f"Problematic row: {row}\n\n"
+                            "Possible solutions:\n"
+                            "1. Fix invalid latitude values in the input CSV\n"
+                            "2. Remove rows with invalid geographic coordinates\n"
+                            "3. Ensure the latitude column contains valid numeric values"
+                        )
+                        
+                    if lon is not None and (lon < -180 or lon > 180):
+                        raise DataError(
+                            f"Invalid longitude value: {lon}\n\n"
+                            "Longitude must be between -180 and 180 degrees.\n\n"
+                            f"Problematic row: {row}\n\n"
+                            "Possible solutions:\n"
+                            "1. Fix invalid longitude values in the input CSV\n"
+                            "2. Remove rows with invalid geographic coordinates\n"
+                            "3. Ensure the longitude column contains valid numeric values"
+                        )
+                        
+                except ValueError as e:
+                    raise DataError(
+                        f"Failed to convert geographic coordinates to numbers: {str(e)}\n\n"
+                        f"Problematic latitude data: {row[self.lat_column]}\n"
+                        f"Problematic longitude data: {row[self.lon_column]}\n"
+                        f"Problematic row: {row}\n\n"
+                        "Possible solutions:\n"
+                        "1. Ensure latitude and longitude columns contain valid numeric values\n"
+                        "2. Remove rows with non-numeric geographic coordinates\n"
+                        "3. Check if the latitude and longitude columns are correctly specified"
+                    ) from e
+                except Exception as e:
+                    raise DataError(
+                        f"Failed to process geographic coordinates: {str(e)}\n\n"
+                        f"Problematic latitude data: {row[self.lat_column]}\n"
+                        f"Problematic longitude data: {row[self.lon_column]}\n"
+                        f"Problematic row: {row}\n\n"
+                        "Possible solutions:\n"
+                        "1. Check if the latitude and longitude columns exist\n"
+                        "2. Ensure the columns contain valid geographic coordinate data\n"
+                        "3. Verify the column indices or names are correctly specified"
+                    ) from e
 
             if lon and lat:
                 return OrderedDict([

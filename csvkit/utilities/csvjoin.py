@@ -71,28 +71,49 @@ class CSVJoin(CSVKitUtility):
         sniff_limit = self.args.sniff_limit if self.args.sniff_limit != -1 else None
         column_types = self.get_column_types()
 
-        for f in self.input_files:
-            tables.append(agate.Table.from_csv(
-                f,
-                skip_lines=self.args.skip_lines,
-                sniff_limit=sniff_limit,
-                column_types=column_types,
-                **self.reader_kwargs,
-            ))
-            f.close()
+        for i, f in enumerate(self.input_files):
+            try:
+                table = agate.Table.from_csv(
+                    f,
+                    skip_lines=self.args.skip_lines,
+                    sniff_limit=sniff_limit,
+                    column_types=column_types,
+                    **self.reader_kwargs,
+                )
+                tables.append(table)
+                f.close()
+                
+                # Check if table is empty
+                if len(table) == 0:
+                    from csvkit.exceptions import DataError
+                    raise DataError(f"File '{self.args.input_paths[i]}' is empty.")
+            except Exception as e:
+                from csvkit.exceptions import FileError, DataError
+                if isinstance(e, FileError):
+                    raise e
+                else:
+                    raise DataError(f"Failed to read file '{self.args.input_paths[i]}': {e}")
 
         join_column_ids = []
 
         if self.args.columns:
+            from csvkit.exceptions import ColumnIdentifierError
             for i, table in enumerate(tables):
-                join_column_ids.append(match_column_identifier(table.column_names, join_column_names[i]))
+                try:
+                    join_column_ids.append(match_column_identifier(table.column_names, join_column_names[i]))
+                except ColumnIdentifierError as e:
+                    raise ColumnIdentifierError(f"Join column '{join_column_names[i]}' not found in file '{self.args.input_paths[i]}'. Available columns: {', '.join(table.column_names)}")
 
         jointab = tables[0]
 
         if self.args.left_join:
             # Left outer join
             for i, table in enumerate(tables[1:]):
-                jointab = agate.Table.join(jointab, table, join_column_ids[0], join_column_ids[i + 1])
+                try:
+                    jointab = agate.Table.join(jointab, table, join_column_ids[0], join_column_ids[i + 1])
+                except Exception as e:
+                    from csvkit.exceptions import DataError
+                    raise DataError(f"Failed to join files '{self.args.input_paths[0]}' and '{self.args.input_paths[i + 1]}': {e}")
         elif self.args.right_join:
             # Right outer join
             jointab = tables[-1]
@@ -101,19 +122,35 @@ class CSVJoin(CSVKitUtility):
             remaining_tables.reverse()
 
             for i, table in enumerate(remaining_tables):
-                jointab = agate.Table.join(jointab, table, join_column_ids[-1], join_column_ids[-(i + 2)])
+                try:
+                    jointab = agate.Table.join(jointab, table, join_column_ids[-1], join_column_ids[-(i + 2)])
+                except Exception as e:
+                    from csvkit.exceptions import DataError
+                    raise DataError(f"Failed to join files '{self.args.input_paths[-(i + 2)]}' and '{self.args.input_paths[-1]}': {e}")
         elif self.args.outer_join:
             # Full outer join
             for i, table in enumerate(tables[1:]):
-                jointab = agate.Table.join(jointab, table, join_column_ids[0], join_column_ids[i + 1], full_outer=True)
+                try:
+                    jointab = agate.Table.join(jointab, table, join_column_ids[0], join_column_ids[i + 1], full_outer=True)
+                except Exception as e:
+                    from csvkit.exceptions import DataError
+                    raise DataError(f"Failed to join files '{self.args.input_paths[0]}' and '{self.args.input_paths[i + 1]}': {e}")
         elif self.args.columns:
             # Inner join
             for i, table in enumerate(tables[1:]):
-                jointab = agate.Table.join(jointab, table, join_column_ids[0], join_column_ids[i + 1], inner=True)
+                try:
+                    jointab = agate.Table.join(jointab, table, join_column_ids[0], join_column_ids[i + 1], inner=True)
+                except Exception as e:
+                    from csvkit.exceptions import DataError
+                    raise DataError(f"Failed to join files '{self.args.input_paths[0]}' and '{self.args.input_paths[i + 1]}': {e}")
         else:
             # Sequential join
-            for table in tables[1:]:
-                jointab = agate.Table.join(jointab, table, full_outer=True)
+            for i, table in enumerate(tables[1:]):
+                try:
+                    jointab = agate.Table.join(jointab, table, full_outer=True)
+                except Exception as e:
+                    from csvkit.exceptions import DataError
+                    raise DataError(f"Failed to join files '{self.args.input_paths[i]}' and '{self.args.input_paths[i + 1]}': {e}")
 
         jointab.to_csv(self.output_file, **self.writer_kwargs)
 
